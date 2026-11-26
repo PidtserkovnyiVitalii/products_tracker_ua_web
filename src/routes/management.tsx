@@ -5,6 +5,7 @@ import axios from 'axios'
 import { api } from '../api/api'
 import { useAuthStore } from '../store/authStore'
 import { useI18n } from '../i18n/i18n'
+import { FiscalSettingsManager } from '../components/FiscalSettingsManager'
 import {
   FolderTree,
   MapPin,
@@ -30,8 +31,8 @@ import {
 export const Route = createFileRoute('/management')({
   validateSearch: (
     search: Record<string, unknown>
-  ): { tab?: 'categories' | 'locations' | 'suppliers' } => ({
-    tab: (search.tab as 'categories' | 'locations' | 'suppliers') || 'categories',
+  ): { tab?: 'categories' | 'locations' | 'suppliers' | 'fiscal' } => ({
+    tab: (search.tab as 'categories' | 'locations' | 'suppliers' | 'fiscal') || 'categories',
   }),
   component: ManagementPage,
 })
@@ -551,18 +552,37 @@ interface LocationRecord {
   name: string
   address: string
   location_type?: string
+  fiscal_enabled?: boolean
+  is_test?: boolean
+  fiscal_configured?: boolean
+  has_license_key?: boolean
+  checkbox_default_cashier_login?: string | null
+  has_default_cashier_pin?: boolean
+}
+
+interface LocationPayload {
+  name: string
+  address: string
+  location_type: string
+  fiscal_enabled?: boolean
+  is_test?: boolean
+  checkbox_license_key?: string
+  checkbox_default_cashier_login?: string
+  checkbox_default_cashier_pin?: string
 }
 
 function LocationModal({
   location,
+  isAdmin,
   onClose,
   onSubmit,
   isPending,
   errorMsg,
 }: {
   location?: LocationRecord | null
+  isAdmin: boolean
   onClose: () => void
-  onSubmit: (data: { name: string; address: string; location_type: string }) => void
+  onSubmit: (data: LocationPayload) => void
   isPending: boolean
   errorMsg: string | null
 }) {
@@ -570,6 +590,11 @@ function LocationModal({
   const [name, setName] = useState(location?.name || '')
   const [address, setAddress] = useState(location?.address || '')
   const [locationType, setLocationType] = useState(location?.location_type || 'store')
+  const [fiscalEnabled, setFiscalEnabled] = useState(Boolean(location?.fiscal_enabled))
+  const [isTest, setIsTest] = useState(location?.is_test ?? true)
+  const [licenseKey, setLicenseKey] = useState('')
+  const [defaultCashierLogin, setDefaultCashierLogin] = useState(location?.checkbox_default_cashier_login || '')
+  const [defaultCashierPin, setDefaultCashierPin] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -587,11 +612,19 @@ function LocationModal({
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
     if (!name.trim()) return
-    onSubmit({
+    const payload: LocationPayload = {
       name: name.trim(),
       address: address.trim(),
       location_type: locationType,
-    })
+    }
+    if (isAdmin && locationType === 'store') {
+      payload.fiscal_enabled = fiscalEnabled
+      payload.is_test = isTest
+      if (licenseKey.trim()) payload.checkbox_license_key = licenseKey.trim()
+      payload.checkbox_default_cashier_login = defaultCashierLogin.trim()
+      if (defaultCashierPin.trim()) payload.checkbox_default_cashier_pin = defaultCashierPin.trim()
+    }
+    onSubmit(payload)
   }
 
   return (
@@ -659,6 +692,74 @@ function LocationModal({
             </select>
           </div>
 
+          {isAdmin && locationType === 'store' && (
+            <div className="mb-5 p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold text-slate-800">
+                  {tr('Фіскалізація Checkbox (ПРРО)', 'Checkbox Fiscalization (PRRO)')}
+                </label>
+                <input
+                  type="checkbox"
+                  checked={fiscalEnabled}
+                  onChange={(e) => setFiscalEnabled(e.target.checked)}
+                  className="w-4 h-4 rounded text-blue-600 cursor-pointer"
+                />
+              </div>
+
+              {fiscalEnabled && (
+                <>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs text-slate-600">{tr('Тестовий режим (Test Mode)', 'Test Mode')}</span>
+                    <input
+                      type="checkbox"
+                      checked={isTest}
+                      onChange={(e) => setIsTest(e.target.checked)}
+                      className="w-4 h-4 rounded text-amber-600 cursor-pointer"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      {tr('Ключ ліцензії каси (License Key)', 'Cash Register License Key')}
+                    </label>
+                    <input
+                      type="password"
+                      value={licenseKey}
+                      onChange={(e) => setLicenseKey(e.target.value)}
+                      placeholder={location?.has_license_key ? '•••••••• (залиште порожнім, щоб не змінювати)' : 'X-License-Key'}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs bg-white"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        {tr('Резервний логін касира', 'Fallback Cashier Login')}
+                      </label>
+                      <input
+                        type="text"
+                        value={defaultCashierLogin}
+                        onChange={(e) => setDefaultCashierLogin(e.target.value)}
+                        placeholder="optional"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        {tr('Резервний PIN касира', 'Fallback Cashier PIN')}
+                      </label>
+                      <input
+                        type="password"
+                        value={defaultCashierPin}
+                        onChange={(e) => setDefaultCashierPin(e.target.value)}
+                        placeholder={location?.has_default_cashier_pin ? '••••' : 'PIN'}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs bg-white"
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
           <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-100">
             <button
               type="button"
@@ -685,7 +786,7 @@ function LocationModal({
   )
 }
 
-function LocationsManager({ canManage, token }: { canManage: boolean; token: string | null }) {
+function LocationsManager({ canManage, isAdmin, token }: { canManage: boolean; isAdmin: boolean; token: string | null }) {
   const { tr } = useI18n()
   const queryClient = useQueryClient()
   const [isModalOpen, setIsModalOpen] = useState(false)
@@ -703,7 +804,7 @@ function LocationsManager({ canManage, token }: { canManage: boolean; token: str
   })
 
   const createMutation = useMutation({
-    mutationFn: async (data: { name: string; address: string; location_type: string }) => {
+    mutationFn: async (data: LocationPayload) => {
       const res = await api.post('/locations', { location: data })
       return res.data
     },
@@ -726,7 +827,7 @@ function LocationsManager({ canManage, token }: { canManage: boolean; token: str
   })
 
   const updateMutation = useMutation({
-    mutationFn: async ({ id, data }: { id: string; data: { name: string; address: string; location_type: string } }) => {
+    mutationFn: async ({ id, data }: { id: string; data: LocationPayload }) => {
       const res = await api.put(`/locations/${id}`, { location: data })
       return res.data
     },
@@ -904,6 +1005,7 @@ function LocationsManager({ canManage, token }: { canManage: boolean; token: str
       {isModalOpen && (
         <LocationModal
           location={editingLocation}
+          isAdmin={isAdmin}
           onClose={() => {
             setIsModalOpen(false)
             setEditingLocation(null)
@@ -1497,6 +1599,20 @@ function ManagementPage() {
               {suppliers.length}
             </span>
           </button>
+          {user?.role === 'admin' && (
+            <button
+              type="button"
+              onClick={() => navigate({ search: { tab: 'fiscal' } })}
+              className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                tab === 'fiscal'
+                  ? 'bg-white text-blue-600 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              <span>{tr('ПРРО Checkbox', 'Checkbox PRRO')}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1505,7 +1621,9 @@ function ManagementPage() {
         {tab === 'categories' ? (
           <CategoriesManager canManage={canManage} token={token} />
         ) : tab === 'locations' ? (
-          <LocationsManager canManage={canManage} token={token} />
+          <LocationsManager canManage={canManage} isAdmin={user?.role === 'admin'} token={token} />
+        ) : tab === 'fiscal' && user?.role === 'admin' ? (
+          <FiscalSettingsManager token={token} />
         ) : (
           <SuppliersManager canManage={canManage} token={token} />
         )}

@@ -5,7 +5,11 @@ import { createPortal } from 'react-dom'
 import axios from 'axios'
 import { api } from '../api/api'
 import { useCartStore } from '../store/cartStore'
+import { useAuthStore } from '../store/authStore'
 import { BarcodeScannerModal } from '../components/BarcodeScannerModal'
+import { ShiftStatusBar } from '../components/ShiftStatusBar'
+import { FiscalReceiptSection } from '../components/FiscalReceiptSection'
+import { getApiErrorMessage } from '../utils/apiError'
 import { useI18n } from '../i18n/i18n'
 import {
   Receipt,
@@ -28,6 +32,7 @@ import {
   Percent,
   FileText,
   Tag,
+  RefreshCw,
 } from 'lucide-react'
 
 export const Route = createFileRoute('/sales')({
@@ -54,11 +59,18 @@ interface SaleRecord {
   customer_notes?: string | null
   subtotal: number
   total_price: number
+  fiscalize?: boolean
   fiscal_code?: string | null
+  fiscal_receipt_url?: string | null
   fiscalization_status?: string | null
+  fiscal_error?: string | null
+  refund_fiscal_code?: string | null
+  refund_fiscalization_status?: string | null
+  refund_fiscal_error?: string | null
   location: {
     id: string
     name: string
+    is_test?: boolean
   }
   user: {
     id: string
@@ -71,6 +83,20 @@ interface SaleRecord {
 interface LocationOption {
   id: string
   name: string
+  location_type?: string
+  fiscal_enabled?: boolean
+  is_test?: boolean
+  fiscal_configured?: boolean
+}
+
+interface ShiftRecord {
+  id: string
+  location_id: string
+  user_email: string
+  checkbox_shift_id?: string | null
+  status: string
+  opened_at?: string | null
+  overdue?: boolean
 }
 
 interface StockRecord {
@@ -96,6 +122,7 @@ interface CartItem {
 
 function SalesPage() {
   const { tr } = useI18n()
+  const currentUser = useAuthStore((s) => s.user)
   const queryClient = useQueryClient()
 
   // Filters & Search
@@ -135,6 +162,59 @@ function SalesPage() {
       const res = await api.get('/locations')
       return res.data
     },
+  })
+
+  const activeFiscalLocation = useMemo(() => {
+    if (selectedLocation) {
+      return locations.find((l) => l.id === selectedLocation && l.fiscal_configured) || null
+    }
+    return locations.find((l) => l.fiscal_configured) || null
+  }, [locations, selectedLocation])
+
+  const canOperateShift = currentUser?.role === 'admin' || currentUser?.role === 'cashier'
+
+  const { data: shiftData } = useQuery<{ shift: ShiftRecord | null; fiscal_configured: boolean; is_test: boolean }>({
+    queryKey: ['current_shift', activeFiscalLocation?.id],
+    queryFn: async () => {
+      const res = await api.get(`/api/v1/shifts/current?location_id=${activeFiscalLocation!.id}`)
+      return res.data
+    },
+    enabled: !!activeFiscalLocation?.id && canOperateShift,
+  })
+
+  const openShiftMutation = useMutation({
+    mutationFn: async (locId: string) => (await api.post('/api/v1/shifts/open', { location_id: locId })).data,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['current_shift'] })
+      showToast(tr('Касову зміну Checkbox відкрито!', 'Checkbox shift opened!'))
+    },
+    onError: (err: unknown) => {
+      showToast(getApiErrorMessage(err, tr('Не вдалося відкрити зміну', 'Failed to open shift')), 'error')
+    },
+  })
+
+  const closeShiftMutation = useMutation({
+    mutationFn: async (locId: string) => (await api.post('/api/v1/shifts/close', { location_id: locId })).data,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['current_shift'] })
+      showToast(tr('Зміну закрито (Z-звіт сформовано)!', 'Shift closed (Z-report generated)!'))
+    },
+    onError: (err: unknown) => {
+      showToast(getApiErrorMessage(err, tr('Не вдалося закрити зміну', 'Failed to close shift')), 'error')
+    },
+  })
+
+  const retryFiscalMutation = useMutation({
+    mutationFn: async ({ saleId, type }: { saleId: string; type: 'sell' | 'refund' }) => {
+      const endpoint = type === 'refund' ? `/api/v1/sales/${saleId}/retry_refund_fiscalization` : `/api/v1/sales/${saleId}/retry_fiscalization`
+      return (await api.post(endpoint)).data as SaleRecord
+    },
+    onSuccess: (updatedSale) => {
+      queryClient.invalidateQueries({ queryKey: ['sales'] })
+      if (viewingSale?.id === updatedSale.id) setViewingSale(updatedSale)
+      showToast(tr('Фіскалізацію поставлено в чергу!', 'Fiscalization queued for retry!'))
+    },
+    onError: () => showToast(tr('Не вдалося повторити фіскалізацію', 'Failed to retry fiscalization'), 'error'),
   })
 
   // Fetch Products
@@ -256,6 +336,19 @@ function SalesPage() {
           {tr('Новий продаж', 'New Sale')}
         </button>
       </div>
+
+      {/* Checkbox Shift Status Bar */}
+      {activeFiscalLocation && canOperateShift && (
+        <ShiftStatusBar
+          locationName={activeFiscalLocation.name}
+          isTest={activeFiscalLocation.is_test}
+          shift={shiftData?.shift ?? null}
+          isOpening={openShiftMutation.isPending}
+          isClosing={closeShiftMutation.isPending}
+          onOpenShift={() => openShiftMutation.mutate(activeFiscalLocation.id)}
+          onCloseShift={() => closeShiftMutation.mutate(activeFiscalLocation.id)}
+        />
+      )}
 
       {/* Summary Metric Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -476,6 +569,36 @@ function SalesPage() {
                         )}
                         {sale.status === 'completed' ? tr('Завершено', 'completed') : tr('Повернено', 'refunded')}
                       </span>
+                      {sale.fiscalization_status && sale.fiscalization_status !== 'skipped' && (
+                        <div className="mt-1 flex items-center gap-1">
+                          <span
+                            title={sale.fiscal_error || undefined}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                              sale.fiscalization_status === 'fiscalized'
+                                ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                : sale.fiscalization_status === 'pending'
+                                ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                : 'bg-red-50 text-red-700 border-red-200'
+                            }`}
+                          >
+                            {sale.fiscalization_status === 'fiscalized'
+                              ? tr('Фіскалізовано', 'Fiscalized')
+                              : sale.fiscalization_status === 'pending'
+                              ? tr('В черзі', 'Pending')
+                              : tr('Помилка ПРРО', 'PRRO Error')}
+                          </span>
+                          {sale.fiscalization_status === 'failed' && canOperateShift && (
+                            <button
+                              type="button"
+                              onClick={() => retryFiscalMutation.mutate({ saleId: sale.id, type: 'sell' })}
+                              className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                              title={tr('Повторити фіскалізацію', 'Retry Fiscalization')}
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td className="py-3.5 px-4 text-right">
                       <div className="flex items-center justify-end gap-1.5">
@@ -524,6 +647,8 @@ function SalesPage() {
       {viewingSale && (
         <ReceiptModal
           sale={viewingSale}
+          canRetryFiscal={canOperateShift}
+          onRetryFiscalization={(type) => retryFiscalMutation.mutate({ saleId: viewingSale.id, type })}
           onClose={() => setViewingSale(null)}
           onRefundClick={() => {
             setRefundConfirmSale(viewingSale)
@@ -596,11 +721,13 @@ function NewSaleModal({
   onSuccess: (sale: SaleRecord) => void
 }) {
   const { tr } = useI18n()
+  const currentUser = useAuthStore((s) => s.user)
   const cartStoreItems = useCartStore((s) => s.items)
   const clearCartStore = useCartStore((s) => s.clearCart)
 
   const [locationId, setLocationId] = useState<string>(locations[0]?.id || '')
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'card'>('cash')
+  const [fiscalize, setFiscalize] = useState<boolean>(true)
   const [productSearch, setProductSearch] = useState('')
   const [cart, setCart] = useState<CartItem[]>(() => {
     if (cartStoreItems.length > 0) {
@@ -767,6 +894,7 @@ function NewSaleModal({
           payment_method: paymentMethod,
           discount_percentage: discountPercentage,
           customer_notes: customerNotes.trim() || null,
+          fiscalize: currentUser?.role === 'admin' ? fiscalize : true,
           sale_items_attributes: cart.map((item) => ({
             product_id: item.product.id,
             quantity: item.quantity,
@@ -1128,6 +1256,21 @@ function NewSaleModal({
                 className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-blue-500"
               />
             </div>
+
+            {/* Admin-only Fiscalize Toggle */}
+            {locations.find((l) => l.id === locationId)?.fiscal_configured && currentUser?.role === 'admin' && (
+              <div className="flex items-center justify-between pt-1">
+                <label className="text-xs font-semibold text-slate-700">
+                  {tr('Фіскалізувати чек через Checkbox (ПРРО)', 'Fiscalize receipt via Checkbox (PRRO)')}
+                </label>
+                <input
+                  type="checkbox"
+                  checked={fiscalize}
+                  onChange={(e) => setFiscalize(e.target.checked)}
+                  className="w-4 h-4 rounded text-blue-600 cursor-pointer"
+                />
+              </div>
+            )}
           </div>
 
           {/* Grand Total Breakdown & Footer */}
@@ -1185,10 +1328,14 @@ function NewSaleModal({
  */
 function ReceiptModal({
   sale,
+  canRetryFiscal,
+  onRetryFiscalization,
   onClose,
   onRefundClick,
 }: {
   sale: SaleRecord
+  canRetryFiscal: boolean
+  onRetryFiscalization: (type: 'sell' | 'refund') => void
   onClose: () => void
   onRefundClick: () => void
 }) {
@@ -1343,6 +1490,13 @@ function ReceiptModal({
                 <span className="text-xl">₴{sale.total_price.toFixed(2)}</span>
               </div>
             </div>
+
+            {/* Checkbox Fiscal Info & QR Code */}
+            <FiscalReceiptSection
+              sale={sale}
+              canRetryFiscal={canRetryFiscal}
+              onRetryFiscalization={onRetryFiscalization}
+            />
 
             {/* Format toggle: 80mm vs A4 */}
             <div className="flex items-center justify-between pt-1">
