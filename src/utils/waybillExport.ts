@@ -168,7 +168,7 @@ interface SheetBuilderOptions {
 }
 
 function generateStyledWaybillSheet(opts: SheetBuilderOptions) {
-  const ws: Record<string, any> = {}
+  const ws: XLSX.WorkSheet = {}
   const merges: { s: { r: number; c: number }; e: { r: number; c: number } }[] = []
   const rowHeights: { hpt: number }[] = []
   const encode = XLSX.utils.encode_cell
@@ -181,7 +181,7 @@ function generateStyledWaybillSheet(opts: SheetBuilderOptions) {
     c: number,
     val: string | number,
     type: 's' | 'n' = 's',
-    style: Record<string, any> = {},
+    style: Record<string, unknown> = {},
     format?: string
   ) => {
     const addr = encode({ r, c })
@@ -197,7 +197,7 @@ function generateStyledWaybillSheet(opts: SheetBuilderOptions) {
     c2: number,
     val: string | number,
     type: 's' | 'n' = 's',
-    style: Record<string, any> = {},
+    style: Record<string, unknown> = {},
     format?: string
   ) => {
     merges.push({ s: { r: r1, c: c1 }, e: { r: r2, c: c2 } })

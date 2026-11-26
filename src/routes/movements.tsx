@@ -183,17 +183,15 @@ function MovementsPage() {
   const [filterStatus, setFilterStatus] = useState(searchParams.status || '')
   const [statusError, setStatusError] = useState<string | null>(null)
 
-  useEffect(() => {
+  const searchKey = `${searchParams.status || ''}|${searchParams.query || ''}|${searchParams.source_location_id || ''}|${searchParams.destination_location_id || ''}`
+  const [prevSearchKey, setPrevSearchKey] = useState(searchKey)
+  if (searchKey !== prevSearchKey) {
+    setPrevSearchKey(searchKey)
     setFilterStatus(searchParams.status || '')
     setSearchQuery(searchParams.query || '')
     setFilterSourceId(searchParams.source_location_id || '')
     setFilterDestinationId(searchParams.destination_location_id || '')
-  }, [
-    searchParams.status,
-    searchParams.query,
-    searchParams.source_location_id,
-    searchParams.destination_location_id,
-  ])
+  }
 
   const { data: allTransfers = [], isLoading } = useQuery<TransferRecord[]>({
     queryKey: ['transfers', searchQuery, filterSourceId, filterDestinationId],
@@ -220,20 +218,16 @@ function MovementsPage() {
   }, [allTransfers, filterStatus])
 
   const viewId = searchParams.view_id
+  const activeTransfer = selectedTransfer ?? (viewId ? transfers.find((t) => t.id === viewId) ?? null : null)
 
   useEffect(() => {
-    if (!viewId) return
-    const found = transfers.find((t) => t.id === viewId)
-    if (found) {
-      setSelectedTransfer(found)
-    } else {
-      api
-        .get(`/api/v1/transfers/${viewId}`)
-        .then((res) => {
-          if (res.data) setSelectedTransfer(res.data)
-        })
-        .catch(() => {})
-    }
+    if (!viewId || transfers.some((t) => t.id === viewId)) return
+    api
+      .get(`/api/v1/transfers/${viewId}`)
+      .then((res) => {
+        if (res.data) setSelectedTransfer(res.data)
+      })
+      .catch(() => {})
   }, [viewId, transfers])
 
   const handleCloseTransferModal = () => {
@@ -260,13 +254,14 @@ function MovementsPage() {
       setStatusError(null)
       queryClient.invalidateQueries({ queryKey: ['transfers'] })
       queryClient.invalidateQueries({ queryKey: ['products'] })
-      if (selectedTransfer?.id === updated.id) {
+      if (activeTransfer?.id === updated.id) {
         setSelectedTransfer(updated)
       }
     },
-    onError: (err: any) => {
+    onError: (err: unknown) => {
+      const apiErr = (err as { response?: { data?: { errors?: unknown } } }).response?.data?.errors
       const msg =
-        err.response?.data?.errors || tr('Не вдалося оновити статус переміщення', 'Failed to update movement status')
+        apiErr || tr('Не вдалося оновити статус переміщення', 'Failed to update movement status')
       setStatusError(typeof msg === 'string' ? msg : JSON.stringify(msg))
     },
   })
@@ -606,12 +601,12 @@ function MovementsPage() {
       </div>
 
       {/* Details Modal */}
-      {selectedTransfer && (
+      {activeTransfer && (
         <MovementDetailsModal
-          transfer={selectedTransfer}
+          transfer={activeTransfer}
           onClose={handleCloseTransferModal}
           onStatusChange={(newStatus) =>
-            statusMutation.mutate({ id: selectedTransfer.id, status: newStatus })
+            statusMutation.mutate({ id: activeTransfer.id, status: newStatus })
           }
           isUpdatingStatus={statusMutation.isPending}
         />
@@ -909,21 +904,19 @@ function MovementWorkspace({
     initialTransfer?.status === 'completed' ? 'completed' : 'pending'
   )
   const [referenceNumber, setReferenceNumber] = useState(
-    initialTransfer?.reference_number || `MOV-${new Date().getFullYear()}-${String(Math.floor(100 + Math.random() * 900))}`
+    () => initialTransfer?.reference_number || `MOV-${new Date().getFullYear()}-${String(Math.floor(100 + Math.random() * 900))}`
   )
   const [notes, setNotes] = useState(initialTransfer?.notes || '')
   const [productSearch, setProductSearch] = useState('')
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [isScannerOpen, setIsScannerOpen] = useState(false)
 
-  useEffect(() => {
-    if (!sourceLocationId && locations.length > 0) {
-      setSourceLocationId(locations[0].id)
-    }
-    if (!destinationLocationId && locations.length > 1) {
-      setDestinationLocationId(locations[1].id)
-    }
-  }, [locations, sourceLocationId, destinationLocationId])
+  if (!sourceLocationId && locations.length > 0) {
+    setSourceLocationId(locations[0].id)
+  }
+  if (!destinationLocationId && locations.length > 1) {
+    setDestinationLocationId(locations[1].id)
+  }
 
   const { data: catalogProducts = [] } = useQuery<CatalogProduct[]>({
     queryKey: ['products', 'catalog-all-for-movements'],
@@ -1115,10 +1108,11 @@ function MovementWorkspace({
     onSuccess: () => {
       onSaved()
     },
-    onError: (err: any) => {
-      const apiErr = err.response?.data?.errors
+    onError: (err: unknown) => {
+      const axiosErr = err as { response?: { data?: { errors?: string } }; message?: string }
+      const apiErr = axiosErr.response?.data?.errors
       setErrorMsg(
-        apiErr || err.message || tr('Не вдалося зберегти переміщення товарів', 'Failed to save product movement')
+        apiErr || axiosErr.message || tr('Не вдалося зберегти переміщення товарів', 'Failed to save product movement')
       )
     },
   })

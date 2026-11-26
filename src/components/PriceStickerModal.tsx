@@ -442,8 +442,13 @@ export function PriceStickerModal({
   const [barcodeSavedSuccess, setBarcodeSavedSuccess] = useState<string | null>(null)
   const [barcodeError, setBarcodeError] = useState<string | null>(null)
 
-  // Sync products and quantities when opened
-  useEffect(() => {
+  const [prevOpen, setPrevOpen] = useState(isOpen)
+  const [prevInitialProducts, setPrevInitialProducts] = useState(initialProducts)
+
+  // Sync products and quantities when opened or initialProducts changes
+  if (isOpen !== prevOpen || initialProducts !== prevInitialProducts) {
+    setPrevOpen(isOpen)
+    setPrevInitialProducts(initialProducts)
     setItems(initialProducts)
     const initialQty: Record<string, number> = {}
     const initialBarcodes: Record<string, string> = {}
@@ -456,7 +461,7 @@ export function PriceStickerModal({
     setQuantities(initialQty)
     setBarcodeInputs(initialBarcodes)
     setActivePreviewIndex(0)
-  }, [initialProducts, isOpen])
+  }
 
   if (!isOpen || items.length === 0) return null
 

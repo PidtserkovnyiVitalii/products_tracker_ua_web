@@ -164,25 +164,22 @@ function WriteOffsPage() {
 
   // Deep-linking via view_id query param
   const viewId = searchParams.view_id
+  const activeWriteOff = selectedWriteOff ?? (viewId ? writeOffs.find((w) => w.id === viewId) ?? null : null)
+
   useEffect(() => {
-    if (!viewId) return
-    const found = writeOffs.find((w) => w.id === viewId)
-    if (found) {
-      setSelectedWriteOff(found)
-    } else {
-      api
-        .get(`/api/v1/write_offs/${viewId}`)
-        .then((res) => {
-          if (res.data) setSelectedWriteOff(res.data)
-        })
-        .catch(() => {})
-    }
+    if (!viewId || writeOffs.some((w) => w.id === viewId)) return
+    api
+      .get(`/api/v1/write_offs/${viewId}`)
+      .then((res) => {
+        if (res.data) setSelectedWriteOff(res.data)
+      })
+      .catch(() => {})
   }, [viewId, writeOffs])
 
   const handleCloseDetailModal = () => {
     setSelectedWriteOff(null)
     if (viewId) {
-      navigate({ search: (prev: any) => ({ ...prev, view_id: undefined }) })
+      navigate({ search: (prev) => ({ ...prev, view_id: undefined }) })
     }
   }
 
@@ -196,7 +193,7 @@ function WriteOffsPage() {
       setActionError(null)
       queryClient.invalidateQueries({ queryKey: ['write-offs'] })
       queryClient.invalidateQueries({ queryKey: ['products'] })
-      if (selectedWriteOff?.id === updated.id) {
+      if (activeWriteOff?.id === updated.id) {
         setSelectedWriteOff(updated)
       }
     },
@@ -611,22 +608,22 @@ function WriteOffsPage() {
       </div>
 
       {/* Details Modal */}
-      {selectedWriteOff && (
+      {activeWriteOff && (
         <WriteOffDetailModal
-          writeOff={selectedWriteOff}
+          writeOff={activeWriteOff}
           onClose={handleCloseDetailModal}
-          onPrint={() => handlePrintAct(selectedWriteOff)}
-          onExportExcel={() => exportWriteOffToExcel(selectedWriteOff as ExportableWriteOff, locale)}
+          onPrint={() => handlePrintAct(activeWriteOff)}
+          onExportExcel={() => exportWriteOffToExcel(activeWriteOff as ExportableWriteOff, locale)}
           onCancelAct={() => {
             if (
               confirm(
                 tr(
-                  `Скасувати акт списання № ${selectedWriteOff.reference_number}? Товари повернуться на залишок.`,
-                  `Cancel write-off act #${selectedWriteOff.reference_number}? Items will be restored to stock.`
+                  `Скасувати акт списання № ${activeWriteOff.reference_number}? Товари повернуться на залишок.`,
+                  `Cancel write-off act #${activeWriteOff.reference_number}? Items will be restored to stock.`
                 )
               )
             ) {
-              cancelMutation.mutate(selectedWriteOff.id)
+              cancelMutation.mutate(activeWriteOff.id)
             }
           }}
           isAdmin={isAdmin}
@@ -1085,7 +1082,7 @@ function CreateWriteOffActModal({
               </label>
               <select
                 value={reason}
-                onChange={(e) => setReason(e.target.value as any)}
+                onChange={(e) => setReason(e.target.value as 'defect' | 'personal_use' | 'loss' | 'marketing' | 'other')}
                 className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-500 bg-slate-50/50"
               >
                 <option value="defect">{tr('Брак / Пошкодження', 'Defect / Damaged')}</option>

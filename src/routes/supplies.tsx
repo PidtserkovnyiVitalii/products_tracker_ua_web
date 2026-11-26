@@ -1335,20 +1335,16 @@ function SuppliesPage() {
   })
 
   const viewId = searchParams.view_id
+  const activeSupply = viewingSupply ?? (viewId ? supplies.find((s) => s.id === viewId) ?? null : null)
 
   useEffect(() => {
-    if (!viewId) return
-    const found = supplies.find((s) => s.id === viewId)
-    if (found) {
-      setViewingSupply(found)
-    } else {
-      api
-        .get(`/api/v1/supplies/${viewId}`)
-        .then((res) => {
-          if (res.data) setViewingSupply(res.data)
-        })
-        .catch(() => {})
-    }
+    if (!viewId || supplies.some((s) => s.id === viewId)) return
+    api
+      .get(`/api/v1/supplies/${viewId}`)
+      .then((res) => {
+        if (res.data) setViewingSupply(res.data)
+      })
+      .catch(() => {})
   }, [viewId, supplies])
 
   const handleCloseViewModal = () => {
@@ -1377,7 +1373,7 @@ function SuppliesPage() {
     onSuccess: (updatedSupply) => {
       queryClient.invalidateQueries({ queryKey: ['supplies'] })
       queryClient.invalidateQueries({ queryKey: ['products'] })
-      if (viewingSupply && viewingSupply.id === updatedSupply.id) {
+      if (activeSupply && activeSupply.id === updatedSupply.id) {
         setViewingSupply(updatedSupply)
       }
       setStatusError(null)
@@ -1735,9 +1731,9 @@ function SuppliesPage() {
             </div>
           )}
 
-          {viewingSupply && (
+          {activeSupply && (
             <SupplyDetailsModal
-              supply={viewingSupply}
+              supply={activeSupply}
               onClose={handleCloseViewModal}
               isStatusUpdating={statusMutation.isPending}
               onStatusChange={(supplyId, newStatus) =>

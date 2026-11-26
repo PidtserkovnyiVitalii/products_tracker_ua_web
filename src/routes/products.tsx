@@ -667,7 +667,7 @@ function QuickWriteOffModal({
               </label>
               <select
                 value={reason}
-                onChange={(e) => setReason(e.target.value as any)}
+                onChange={(e) => setReason(e.target.value as 'defect' | 'personal_use' | 'loss' | 'marketing' | 'other')}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500 bg-slate-50/50"
               >
                 <option value="defect">{tr('Брак / Пошкодження', 'Defect / Damaged')}</option>
