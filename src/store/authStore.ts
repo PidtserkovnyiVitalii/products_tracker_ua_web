@@ -7,6 +7,8 @@ export interface User {
   email: string
   role: UserRole
   locale?: Locale
+  location_id?: string | null
+  location_name?: string | null
 }
 
 interface AuthState {

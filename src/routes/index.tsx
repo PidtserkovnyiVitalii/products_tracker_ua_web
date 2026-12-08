@@ -1,21 +1,28 @@
-import { createFileRoute, Link } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
-import { useMemo } from 'react'
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMemo, useState } from 'react'
 import { useAuthStore } from '../store/authStore'
 import { useI18n } from '../i18n/i18n'
 import { api } from '../api/api'
+import { SupplyDetailsModal, type SupplyRecord } from '../components/SupplyDetailsModal'
+import { MovementDetailsModal, type TransferRecord } from '../components/MovementDetailsModal'
+import { getApiErrorMessage } from '../utils/apiError'
 import {
   Receipt,
   Truck,
   ArrowLeftRight,
   TrendingUp,
-  ShieldCheck,
   CheckCircle2,
   ArrowRight,
   AlertCircle,
   User as UserIcon,
   Eye,
 } from 'lucide-react'
+
+function formatLocalDateTimeInput(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
 
 export const Route = createFileRoute('/')({
   component: DashboardPage,
@@ -34,47 +41,18 @@ interface DashboardSale {
   }
 }
 
-interface DashboardSupply {
-  id: string
-  reference_number?: string | null
-  status: 'pending' | 'received' | 'cancelled'
-  created_at: string
-  supplier?: {
-    id: string
-    name: string
-  } | null
-  location?: {
-    id: string
-    name: string
-  } | null
-  total_cost: number
-  total_items_count: number
-  total_units_count: number
-}
-
-interface DashboardTransfer {
-  id: string
-  reference_number?: string | null
-  status: 'pending' | 'completed' | 'cancelled'
-  created_at: string
-  source_location?: {
-    id: string
-    name: string
-  } | null
-  destination_location?: {
-    id: string
-    name: string
-  } | null
-  total_items_count: number
-  total_units_count: number
-}
-
 function DashboardPage() {
   const user = useAuthStore((state) => state.user)
   const token = useAuthStore((state) => state.token)
   const { tr, tRole } = useI18n()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const isCashier = user?.role === 'cashier'
   const isStaff = user?.role === 'admin' || user?.role === 'stockkeeper'
+
+  const [viewingSupply, setViewingSupply] = useState<SupplyRecord | null>(null)
+  const [viewingTransfer, setViewingTransfer] = useState<TransferRecord | null>(null)
+  const [modalError, setModalError] = useState<string | null>(null)
 
   // Fetch Sales (Available to all authenticated roles)
   const { data: sales = [] } = useQuery<DashboardSale[]>({
@@ -87,7 +65,7 @@ function DashboardPage() {
   })
 
   // Fetch Supplies (Staff only)
-  const { data: supplies = [] } = useQuery<DashboardSupply[]>({
+  const { data: supplies = [] } = useQuery<SupplyRecord[]>({
     queryKey: ['supplies', 'dashboard'],
     queryFn: async () => {
       const res = await api.get('/api/v1/supplies')
@@ -97,7 +75,7 @@ function DashboardPage() {
   })
 
   // Fetch Transfers (Staff only)
-  const { data: transfers = [] } = useQuery<DashboardTransfer[]>({
+  const { data: transfers = [] } = useQuery<TransferRecord[]>({
     queryKey: ['transfers', 'dashboard'],
     queryFn: async () => {
       const res = await api.get('/api/v1/transfers')
@@ -106,14 +84,48 @@ function DashboardPage() {
     enabled: !!token && isStaff,
   })
 
+  const supplyStatusMutation = useMutation({
+    mutationFn: async ({ id, status }: { id: string; status: 'pending' | 'received' | 'cancelled' }) => {
+      const res = await api.patch(`/api/v1/supplies/${id}/status`, { status })
+      return res.data as SupplyRecord
+    },
+    onSuccess: (updated) => {
+      setModalError(null)
+      queryClient.invalidateQueries({ queryKey: ['supplies'] })
+      queryClient.invalidateQueries({ queryKey: ['products'] })
+      setViewingSupply(updated)
+    },
+    onError: (err: unknown) => {
+      setModalError(getApiErrorMessage(err, tr('Не вдалося оновити статус поставки', 'Failed to update supply status')))
+    },
+  })
+
+  const transferStatusMutation = useMutation({
+    mutationFn: async ({ id, status }: { id: string; status: TransferRecord['status'] }) => {
+      const res = await api.patch(`/api/v1/transfers/${id}/status`, { status })
+      return res.data as TransferRecord
+    },
+    onSuccess: (updated) => {
+      setModalError(null)
+      queryClient.invalidateQueries({ queryKey: ['transfers'] })
+      queryClient.invalidateQueries({ queryKey: ['products'] })
+      setViewingTransfer(updated)
+    },
+    onError: (err: unknown) => {
+      setModalError(getApiErrorMessage(err, tr('Не вдалося оновити статус переміщення', 'Failed to update movement status')))
+    },
+  })
+
   // Attention & Sales Calculations
   const metrics = useMemo(() => {
     const now = new Date()
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+    const startOfTodayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+    const startOfToday = startOfTodayDate.getTime()
 
     const dayOfWeek = now.getDay() // 0 = Sun, 1 = Mon, ...
     const diffToMonday = (dayOfWeek + 6) % 7
-    const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diffToMonday).getTime()
+    const startOfWeekDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diffToMonday)
+    const startOfWeek = startOfWeekDate.getTime()
 
     const completedSales = sales.filter((s) => s.status === 'completed')
 
@@ -140,6 +152,8 @@ function DashboardPage() {
     const pendingTransfers = transfers.filter((t) => t.status === 'pending')
 
     return {
+      todayFromParam: formatLocalDateTimeInput(startOfTodayDate),
+      weekFromParam: formatLocalDateTimeInput(startOfWeekDate),
       todaySalesCount: todaySales.length,
       todayRevenue,
       weekSalesCount: weekSales.length,
@@ -174,26 +188,11 @@ function DashboardPage() {
       <div className="bg-gradient-to-br from-slate-900 to-slate-800 text-white rounded-3xl p-8 mb-8 shadow-xl">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div>
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/20 text-blue-300 text-xs font-semibold mb-3">
-              <ShieldCheck className="w-4 h-4" />
-              Products Tracker UA
-            </div>
             <h1 className="text-3xl font-extrabold tracking-tight">
               {user
                 ? tr(`З поверненням, ${user.email}`, `Welcome back, ${user.email}`)
                 : tr('Вітаємо у Products Tracker', 'Welcome to Products Tracker')}
             </h1>
-            <p className="text-slate-300 text-sm mt-2 max-w-xl">
-              {isCashier
-                ? tr(
-                    'Касовий термінал: аналітика продажів за сьогодні та поточний тиждень, оформлення замовлень і повернень.',
-                    'Cashier POS terminal: sales analytics for today and this week, fast order checkout, and refunds.'
-                  )
-                : tr(
-                    'Оперативний центр: контроль продажів за день і тиждень, незавершені поставки та внутрішні переміщення.',
-                    'Operations center: track daily and weekly sales, unreceived supplier deliveries, and pending warehouse transfers.'
-                  )}
-            </p>
           </div>
 
           <div className="flex items-center gap-3">
@@ -227,12 +226,16 @@ function DashboardPage() {
           }`}
         >
           {/* Today's Sales */}
-          <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col justify-between">
+          <Link
+            to="/sales"
+            search={{ status: 'completed', date_from: metrics.todayFromParam }}
+            className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs hover:border-emerald-300 hover:shadow-md transition-all flex flex-col justify-between group"
+          >
             <div className="flex items-center justify-between mb-2">
               <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                 {tr('Продажі сьогодні', 'Sales Today')}
               </span>
-              <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-600">
+              <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-600 group-hover:scale-110 transition-transform">
                 <Receipt className="w-5 h-5" />
               </div>
             </div>
@@ -240,9 +243,12 @@ function DashboardPage() {
               <div className="text-2xl font-black text-slate-900">
                 ₴{metrics.todayRevenue.toLocaleString('uk-UA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
-              <div className="text-xs font-medium text-slate-500 mt-1 flex items-center gap-1.5">
-                <span className="font-bold text-slate-700">{metrics.todaySalesCount}</span>
-                <span>{tr('замовлень', 'orders')}</span>
+              <div className="text-xs font-medium text-slate-500 mt-1 flex items-center justify-between">
+                <span className="flex items-center gap-1.5">
+                  <span className="font-bold text-slate-700">{metrics.todaySalesCount}</span>
+                  <span>{tr('замовлень', 'orders')}</span>
+                </span>
+                <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-emerald-600 group-hover:translate-x-1 transition-all" />
               </div>
             </div>
 
@@ -262,15 +268,19 @@ function DashboardPage() {
                 </span>
               </div>
             )}
-          </div>
+          </Link>
 
           {/* This Week's Sales */}
-          <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col justify-between">
+          <Link
+            to="/sales"
+            search={{ status: 'completed', date_from: metrics.weekFromParam }}
+            className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs hover:border-blue-300 hover:shadow-md transition-all flex flex-col justify-between group"
+          >
             <div className="flex items-center justify-between mb-2">
               <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                 {tr('Продажі за тиждень', 'Sales This Week')}
               </span>
-              <div className="p-2.5 rounded-xl bg-blue-50 text-blue-600">
+              <div className="p-2.5 rounded-xl bg-blue-50 text-blue-600 group-hover:scale-110 transition-transform">
                 <TrendingUp className="w-5 h-5" />
               </div>
             </div>
@@ -278,9 +288,12 @@ function DashboardPage() {
               <div className="text-2xl font-black text-slate-900">
                 ₴{metrics.weekRevenue.toLocaleString('uk-UA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
-              <div className="text-xs font-medium text-slate-500 mt-1 flex items-center gap-1.5">
-                <span className="font-bold text-slate-700">{metrics.weekSalesCount}</span>
-                <span>{tr('замовлень', 'orders')}</span>
+              <div className="text-xs font-medium text-slate-500 mt-1 flex items-center justify-between">
+                <span className="flex items-center gap-1.5">
+                  <span className="font-bold text-slate-700">{metrics.weekSalesCount}</span>
+                  <span>{tr('замовлень', 'orders')}</span>
+                </span>
+                <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-blue-600 group-hover:translate-x-1 transition-all" />
               </div>
             </div>
 
@@ -300,7 +313,7 @@ function DashboardPage() {
                 </span>
               </div>
             )}
-          </div>
+          </Link>
 
           {/* Pending Supplies (Staff Only) */}
           {!isCashier && (
@@ -418,11 +431,14 @@ function DashboardPage() {
                     </div>
                   ) : (
                     metrics.pendingSupplies.slice(0, 5).map((supply) => (
-                      <Link
+                      <button
                         key={supply.id}
-                        to="/supplies"
-                        search={{ status: 'pending', view_id: supply.id }}
-                        className="p-3.5 hover:bg-amber-50/60 transition-colors flex items-center justify-between gap-4 group cursor-pointer"
+                        type="button"
+                        onClick={() => {
+                          setModalError(null)
+                          setViewingSupply(supply)
+                        }}
+                        className="w-full text-left p-3.5 hover:bg-amber-50/60 transition-colors flex items-center justify-between gap-4 group cursor-pointer"
                         title={tr('Відкрити деталі поставки', 'Open supply details')}
                       >
                         <div className="min-w-0 flex-1">
@@ -454,7 +470,7 @@ function DashboardPage() {
                           </div>
                           <Eye className="w-4 h-4 text-slate-400 group-hover:text-amber-600 transition-colors" />
                         </div>
-                      </Link>
+                      </button>
                     ))
                   )}
                 </div>
@@ -489,11 +505,14 @@ function DashboardPage() {
                     </div>
                   ) : (
                     metrics.pendingTransfers.slice(0, 5).map((transfer) => (
-                      <Link
+                      <button
                         key={transfer.id}
-                        to="/movements"
-                        search={{ status: 'pending', view_id: transfer.id }}
-                        className="p-3.5 hover:bg-purple-50/60 transition-colors flex items-center justify-between gap-4 group cursor-pointer"
+                        type="button"
+                        onClick={() => {
+                          setModalError(null)
+                          setViewingTransfer(transfer)
+                        }}
+                        className="w-full text-left p-3.5 hover:bg-purple-50/60 transition-colors flex items-center justify-between gap-4 group cursor-pointer"
                         title={tr('Відкрити деталі переміщення', 'Open movement details')}
                       >
                         <div className="min-w-0 flex-1">
@@ -529,7 +548,7 @@ function DashboardPage() {
                           </div>
                           <Eye className="w-4 h-4 text-slate-400 group-hover:text-purple-600 transition-colors" />
                         </div>
-                      </Link>
+                      </button>
                     ))
                   )}
                 </div>
@@ -599,6 +618,54 @@ function DashboardPage() {
             )}
           </div>
         </div>
+      )}
+
+      {modalError && (
+        <div className="fixed bottom-5 right-5 z-[60] max-w-md bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-xl shadow-lg text-xs font-medium flex items-center justify-between gap-3">
+          <span>{modalError}</span>
+          <button
+            type="button"
+            onClick={() => setModalError(null)}
+            className="text-red-500 hover:text-red-700 font-bold cursor-pointer"
+          >
+            &times;
+          </button>
+        </div>
+      )}
+
+      {viewingSupply && (
+        <SupplyDetailsModal
+          supply={viewingSupply}
+          onClose={() => {
+            setModalError(null)
+            setViewingSupply(null)
+          }}
+          isStatusUpdating={supplyStatusMutation.isPending}
+          onStatusChange={(supplyId, newStatus) =>
+            supplyStatusMutation.mutate({ id: supplyId, status: newStatus })
+          }
+          onEdit={(sup) => {
+            setViewingSupply(null)
+            navigate({
+              to: '/supplies',
+              search: { status: 'pending', view_id: sup.id },
+            })
+          }}
+        />
+      )}
+
+      {viewingTransfer && (
+        <MovementDetailsModal
+          transfer={viewingTransfer}
+          onClose={() => {
+            setModalError(null)
+            setViewingTransfer(null)
+          }}
+          onStatusChange={(newStatus) =>
+            transferStatusMutation.mutate({ id: viewingTransfer.id, status: newStatus })
+          }
+          isUpdatingStatus={transferStatusMutation.isPending}
+        />
       )}
     </div>
   )

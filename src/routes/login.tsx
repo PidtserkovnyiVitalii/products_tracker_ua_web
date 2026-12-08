@@ -15,6 +15,8 @@ interface LoginResponse {
   token: string
   role: UserRole
   locale?: Locale
+  location_id?: string | null
+  location_name?: string | null
   exp: string
 }
 
@@ -60,6 +62,8 @@ function LoginPage() {
         email,
         role: response.data.role,
         locale: response.data.locale,
+        location_id: response.data.location_id ?? null,
+        location_name: response.data.location_name ?? null,
       })
 
       navigate({ to: '/' })

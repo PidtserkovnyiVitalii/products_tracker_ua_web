@@ -1,4 +1,5 @@
-import { AlertTriangle, Power } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
+import { AlertTriangle, Info, Power, Settings2 } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 
 export interface ShiftInfo {
@@ -11,6 +12,8 @@ export interface ShiftInfo {
 
 interface ShiftStatusBarProps {
   locationName: string
+  fiscalConfigured?: boolean
+  isAdmin?: boolean
   isTest?: boolean
   shift: ShiftInfo | null
   isOpening: boolean
@@ -21,6 +24,8 @@ interface ShiftStatusBarProps {
 
 export function ShiftStatusBar({
   locationName,
+  fiscalConfigured = true,
+  isAdmin = false,
   isTest,
   shift,
   isOpening,
@@ -29,6 +34,43 @@ export function ShiftStatusBar({
   onCloseShift,
 }: ShiftStatusBarProps) {
   const { tr } = useI18n()
+
+  if (!fiscalConfigured) {
+    return (
+      <div className="p-4 bg-amber-50/70 rounded-2xl border border-amber-200/90 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start sm:items-center gap-3">
+          <div className="p-2 bg-amber-100 text-amber-700 rounded-xl shrink-0">
+            <Info className="w-4 h-4" />
+          </div>
+          <div className="text-xs text-amber-900 space-y-0.5">
+            <div className="font-bold">
+              {tr(
+                `Фіскалізацію для локації «${locationName}» не увімкнено`,
+                `Fiscalization is not enabled for "${locationName}"`
+              )}
+            </div>
+            <p className="text-amber-800">
+              {tr(
+                'Продажі проводяться як внутрішні (нефіскальні) транзакції. Щоб увімкнути ПРРО Checkbox, адміністратор має вручну увімкнути фіскалізацію та налаштувати ліцензійний ключ.',
+                'Sales are recorded as internal (non-fiscal) transactions. An administrator must manually enable fiscalization and configure the license key to use Checkbox PRRO.'
+              )}
+            </p>
+          </div>
+        </div>
+
+        {isAdmin && (
+          <Link
+            to="/management"
+            search={{ tab: 'fiscal' }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-amber-900 bg-white hover:bg-amber-100/60 border border-amber-300 rounded-xl shrink-0 transition-colors"
+          >
+            <Settings2 className="w-3.5 h-3.5" />
+            {tr('Налаштувати ПРРО', 'Configure PRRO')}
+          </Link>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">

@@ -1,6 +1,6 @@
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState, useEffect, useRef, useMemo, type FormEvent } from 'react'
+import { useState, useEffect, useRef, useMemo, type FormEvent, type ReactNode } from 'react'
 import axios from 'axios'
 import { api } from '../api/api'
 import { useAuthStore } from '../store/authStore'
@@ -31,6 +31,20 @@ import {
 import { useCartStore } from '../store/cartStore'
 import { BarcodeScannerModal } from '../components/BarcodeScannerModal'
 import { PriceStickerModal } from '../components/PriceStickerModal'
+
+function IconActionTooltip({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="relative group/tooltip inline-flex">
+      {children}
+      <span
+        role="tooltip"
+        className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 px-2 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-medium whitespace-nowrap opacity-0 group-hover/tooltip:opacity-100 group-focus-within/tooltip:opacity-100 transition-opacity duration-150 shadow-md z-20"
+      >
+        {label}
+      </span>
+    </div>
+  )
+}
 
 export const Route = createFileRoute('/products')({
   validateSearch: (
@@ -1438,76 +1452,91 @@ function ProductsPage() {
 
                   {/* Actions */}
                   <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => addToCart(item)}
-                      className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
-                      title={tr('Додати до кошика продажу', 'Add to sales cart')}
-                    >
-                      <ShoppingCart className="w-3.5 h-3.5" />
-                      <span>{tr('У кошик', 'Add to Cart')}</span>
-                      {cartQuantity > 0 && (
-                        <span className="bg-blue-800 text-white rounded-full px-1.5 py-0.2 text-[10px] font-bold">
-                          {cartQuantity}
-                        </span>
-                      )}
-                    </button>
+                    <IconActionTooltip label={tr('Додати до кошика продажу', 'Add to sales cart')}>
+                      <button
+                        type="button"
+                        onClick={() => addToCart(item)}
+                        aria-label={tr('Додати до кошика продажу', 'Add to sales cart')}
+                        className="p-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl flex items-center gap-1 transition-colors shadow-xs cursor-pointer"
+                      >
+                        <ShoppingCart className="w-4 h-4" />
+                        {cartQuantity > 0 && (
+                          <span className="bg-blue-800 text-white rounded-full px-1.5 py-0.2 text-[10px] font-bold">
+                            {cartQuantity}
+                          </span>
+                        )}
+                      </button>
+                    </IconActionTooltip>
 
                     {canManage && (
                       <>
-                        <button
-                          onClick={() => setPriceHistoryProduct(item)}
-                          className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl transition-colors cursor-pointer"
-                          title={tr('Історія цін поставок', 'View Supply Price History')}
-                        >
-                          <TrendingUp className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => setStickerModalProducts([item])}
-                          className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition-colors cursor-pointer"
-                          title={tr('Друкувати цінник зі штрихкодом', 'Print Price Sticker')}
-                        >
-                          <Printer className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => {
-                            setWriteOffProduct(item)
-                          }}
-                          className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold rounded-xl flex items-center gap-1 transition-colors cursor-pointer"
-                          title={tr('Списати товар (брак, власні потреби тощо)', 'Write off product (defect, personal use, etc.)')}
-                        >
-                          <FileX2 className="w-3.5 h-3.5" />
-                          {tr('Списати', 'Write-Off')}
-                        </button>
-                        <button
-                          onClick={() => {
-                            setEditingProduct(item)
-                            setModalError(null)
-                            setIsProductModalOpen(true)
-                          }}
-                          className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition-colors cursor-pointer"
-                          title={tr('Редагувати товар', 'Edit product')}
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => {
-                            if (
-                              confirm(
-                                tr(
-                                  `Архівувати товар "${item.name}"?`,
-                                  `Archive product "${item.name}"?`
+                        <IconActionTooltip label={tr('Історія цін поставок', 'View Supply Price History')}>
+                          <button
+                            type="button"
+                            onClick={() => setPriceHistoryProduct(item)}
+                            aria-label={tr('Історія цін поставок', 'View Supply Price History')}
+                            className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl transition-colors cursor-pointer"
+                          >
+                            <TrendingUp className="w-4 h-4" />
+                          </button>
+                        </IconActionTooltip>
+                        <IconActionTooltip label={tr('Друкувати цінник зі штрихкодом', 'Print Price Sticker')}>
+                          <button
+                            type="button"
+                            onClick={() => setStickerModalProducts([item])}
+                            aria-label={tr('Друкувати цінник зі штрихкодом', 'Print Price Sticker')}
+                            className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition-colors cursor-pointer"
+                          >
+                            <Printer className="w-4 h-4" />
+                          </button>
+                        </IconActionTooltip>
+                        <IconActionTooltip label={tr('Списати товар (брак, власні потреби тощо)', 'Write off product (defect, personal use, etc.)')}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWriteOffProduct(item)
+                            }}
+                            aria-label={tr('Списати товар (брак, власні потреби тощо)', 'Write off product (defect, personal use, etc.)')}
+                            className="p-2 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl flex items-center transition-colors cursor-pointer"
+                          >
+                            <FileX2 className="w-4 h-4" />
+                          </button>
+                        </IconActionTooltip>
+                        <IconActionTooltip label={tr('Редагувати товар', 'Edit product')}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingProduct(item)
+                              setModalError(null)
+                              setIsProductModalOpen(true)
+                            }}
+                            aria-label={tr('Редагувати товар', 'Edit product')}
+                            className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition-colors cursor-pointer"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                        </IconActionTooltip>
+                        <IconActionTooltip label={tr('Архівувати товар', 'Archive product')}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (
+                                confirm(
+                                  tr(
+                                    `Архівувати товар "${item.name}"?`,
+                                    `Archive product "${item.name}"?`
+                                  )
                                 )
-                              )
-                            ) {
-                              deleteMutation.mutate(item.id)
-                            }
-                          }}
-                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer"
-                          title={tr('Архівувати товар', 'Archive product')}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                              ) {
+                                deleteMutation.mutate(item.id)
+                              }
+                            }}
+                            aria-label={tr('Архівувати товар', 'Archive product')}
+                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </IconActionTooltip>
                       </>
                     )}
                   </div>

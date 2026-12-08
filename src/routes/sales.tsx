@@ -1,4 +1,4 @@
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState, useMemo } from 'react'
 import { createPortal } from 'react-dom'
@@ -36,6 +36,22 @@ import {
 } from 'lucide-react'
 
 export const Route = createFileRoute('/sales')({
+  validateSearch: (
+    search: Record<string, unknown>
+  ): {
+    status?: 'all' | 'completed' | 'refunded'
+    date_from?: string
+    date_to?: string
+    openCheckout?: boolean
+  } => ({
+    status:
+      search.status === 'completed' || search.status === 'refunded' || search.status === 'all'
+        ? search.status
+        : undefined,
+    date_from: typeof search.date_from === 'string' && search.date_from ? search.date_from : undefined,
+    date_to: typeof search.date_to === 'string' && search.date_to ? search.date_to : undefined,
+    openCheckout: search.openCheckout === true || search.openCheckout === 'true' ? true : undefined,
+  }),
   component: SalesPage,
 })
 
@@ -124,11 +140,42 @@ function SalesPage() {
   const { tr } = useI18n()
   const currentUser = useAuthStore((s) => s.user)
   const queryClient = useQueryClient()
+  const searchParams = Route.useSearch()
+  const navigate = useNavigate({ from: '/sales' })
+
+  const isCashier = currentUser?.role === 'cashier'
+  const cashierLocationId = isCashier ? (currentUser?.location_id ?? null) : null
+  const cashierMissingLocation = isCashier && !cashierLocationId
 
   // Filters & Search
-  const [selectedLocation, setSelectedLocation] = useState<string>('')
-  const [statusFilter, setStatusFilter] = useState<'all' | 'completed' | 'refunded'>('all')
+  const [selectedLocation, setSelectedLocation] = useState<string>(cashierLocationId || '')
+  const statusFilter = searchParams.status || 'all'
+  const dateFrom = searchParams.date_from || ''
+  const dateTo = searchParams.date_to || ''
   const [searchQuery, setSearchQuery] = useState('')
+
+  const setStatusFilter = (status: 'all' | 'completed' | 'refunded') => {
+    navigate({
+      search: (prev) => ({ ...prev, status: status === 'all' ? undefined : status }),
+      replace: true,
+    })
+  }
+
+  const setDateFrom = (value: string) => {
+    navigate({
+      search: (prev) => ({ ...prev, date_from: value || undefined }),
+      replace: true,
+    })
+  }
+
+  const setDateTo = (value: string) => {
+    navigate({
+      search: (prev) => ({ ...prev, date_to: value || undefined }),
+      replace: true,
+    })
+  }
+
+  const effectiveSelectedLocation = isCashier ? (cashierLocationId || '') : selectedLocation
 
   // Modals
   const [isNewSaleOpen, setIsNewSaleOpen] = useState(() => {
@@ -145,14 +192,15 @@ function SalesPage() {
 
   // Fetch Sales
   const { data: sales = [], isLoading: isLoadingSales } = useQuery<SaleRecord[]>({
-    queryKey: ['sales', selectedLocation, statusFilter],
+    queryKey: ['sales', effectiveSelectedLocation, statusFilter],
     queryFn: async () => {
       const params = new URLSearchParams()
-      if (selectedLocation) params.append('location_id', selectedLocation)
+      if (effectiveSelectedLocation) params.append('location_id', effectiveSelectedLocation)
       if (statusFilter !== 'all') params.append('status', statusFilter)
       const res = await api.get(`/api/v1/sales?${params.toString()}`)
       return res.data
     },
+    enabled: !cashierMissingLocation,
   })
 
   // Fetch Locations
@@ -164,12 +212,14 @@ function SalesPage() {
     },
   })
 
-  const activeFiscalLocation = useMemo(() => {
-    if (selectedLocation) {
-      return locations.find((l) => l.id === selectedLocation && l.fiscal_configured) || null
+  const activeLocation = useMemo(() => {
+    if (effectiveSelectedLocation) {
+      return locations.find((l) => l.id === effectiveSelectedLocation) || null
     }
-    return locations.find((l) => l.fiscal_configured) || null
-  }, [locations, selectedLocation])
+    return locations.find((l) => l.fiscal_configured) || locations[0] || null
+  }, [locations, effectiveSelectedLocation])
+
+  const activeFiscalLocation = activeLocation?.fiscal_configured ? activeLocation : null
 
   const canOperateShift = currentUser?.role === 'admin' || currentUser?.role === 'cashier'
 
@@ -179,8 +229,21 @@ function SalesPage() {
       const res = await api.get(`/api/v1/shifts/current?location_id=${activeFiscalLocation!.id}`)
       return res.data
     },
-    enabled: !!activeFiscalLocation?.id && canOperateShift,
+    enabled: !!activeFiscalLocation?.id && canOperateShift && !cashierMissingLocation,
   })
+
+  const isShiftRequiredAndClosed = Boolean(activeFiscalLocation && canOperateShift && !shiftData?.shift)
+  const canCreateSale = !cashierMissingLocation && !isShiftRequiredAndClosed
+
+  const isFiscalRefundBlocked = (sale: SaleRecord) => {
+    if (!sale.fiscal_code) return false
+    const saleLocation = locations.find((l) => l.id === sale.location.id)
+    if (!saleLocation?.fiscal_configured) return false
+    if (activeFiscalLocation?.id === sale.location.id) {
+      return !shiftData?.shift
+    }
+    return false
+  }
 
   const openShiftMutation = useMutation({
     mutationFn: async (locId: string) => (await api.post('/api/v1/shifts/open', { location_id: locId })).data,
@@ -259,7 +322,14 @@ function SalesPage() {
 
   // Filtered sales
   const filteredSales = useMemo(() => {
+    const fromTs = dateFrom ? new Date(dateFrom).getTime() : NaN
+    const toTs = dateTo ? new Date(dateTo).getTime() : NaN
+
     return sales.filter((sale) => {
+      const saleTs = new Date(sale.created_at).getTime()
+      if (!Number.isNaN(fromTs) && saleTs < fromTs) return false
+      if (!Number.isNaN(toTs) && saleTs > toTs) return false
+
       if (!searchQuery.trim()) return true
       const q = searchQuery.toLowerCase()
       const matchId = sale.id.toLowerCase().includes(q)
@@ -270,20 +340,20 @@ function SalesPage() {
       )
       return matchId || matchUser || matchNotes || matchItem
     })
-  }, [sales, searchQuery])
+  }, [sales, searchQuery, dateFrom, dateTo])
 
   // Summary Metrics
   const metrics = useMemo(() => {
-    const completed = sales.filter((s) => s.status === 'completed')
-    const refunded = sales.filter((s) => s.status === 'refunded')
+    const completed = filteredSales.filter((s) => s.status === 'completed')
+    const refunded = filteredSales.filter((s) => s.status === 'refunded')
     const totalRevenue = completed.reduce((sum, s) => sum + s.total_price, 0)
     return {
-      totalSales: sales.length,
+      totalSales: filteredSales.length,
       completedCount: completed.length,
       refundedCount: refunded.length,
       totalRevenue,
     }
-  }, [sales])
+  }, [filteredSales])
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
@@ -330,24 +400,65 @@ function SalesPage() {
 
         <button
           onClick={() => setIsNewSaleOpen(true)}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm text-white bg-blue-600 hover:bg-blue-700 shadow-xs transition-colors cursor-pointer"
+          disabled={!canCreateSale}
+          title={
+            cashierMissingLocation
+              ? tr('Спочатку адміністратор має призначити вам локацію', 'An administrator must assign you a location first')
+              : isShiftRequiredAndClosed
+              ? tr('Відкрийте зміну ПРРО для створення продажу', 'Open a PRRO shift to create sales')
+              : undefined
+          }
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-medium text-sm text-white bg-blue-600 hover:bg-blue-700 shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Plus className="w-4 h-4" />
           {tr('Новий продаж', 'New Sale')}
         </button>
       </div>
 
-      {/* Checkbox Shift Status Bar */}
-      {activeFiscalLocation && canOperateShift && (
+      {/* Cashier Unassigned Location Warning */}
+      {cashierMissingLocation && (
+        <div className="p-4 bg-red-50 rounded-2xl border border-red-200 flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+          <div className="text-xs text-red-900 space-y-0.5">
+            <div className="font-bold">
+              {tr('Локацію для касира не призначено', 'No Location Assigned to Your Cashier Account')}
+            </div>
+            <p className="text-red-800">
+              {tr(
+                'Щоб оформлювати продажі та керувати змінами, адміністратор має призначити вам локацію в розділі Управління → ПРРО Checkbox.',
+                'You need to be assigned to a store location by an administrator (Management → Checkbox PRRO) before you can create sales or operate shifts.'
+              )}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Checkbox Shift Status / Non-Fiscal Notice Bar */}
+      {!cashierMissingLocation && activeLocation && (
         <ShiftStatusBar
-          locationName={activeFiscalLocation.name}
-          isTest={activeFiscalLocation.is_test}
+          locationName={activeLocation.name}
+          fiscalConfigured={Boolean(activeLocation.fiscal_configured)}
+          isAdmin={currentUser?.role === 'admin'}
+          isTest={activeLocation.is_test}
           shift={shiftData?.shift ?? null}
           isOpening={openShiftMutation.isPending}
           isClosing={closeShiftMutation.isPending}
-          onOpenShift={() => openShiftMutation.mutate(activeFiscalLocation.id)}
-          onCloseShift={() => closeShiftMutation.mutate(activeFiscalLocation.id)}
+          onOpenShift={() => openShiftMutation.mutate(activeLocation.id)}
+          onCloseShift={() => closeShiftMutation.mutate(activeLocation.id)}
         />
+      )}
+
+      {/* Shift Closed Blocking Hint */}
+      {!cashierMissingLocation && isShiftRequiredAndClosed && (
+        <div className="px-4 py-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs font-medium text-amber-900 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>
+            {tr(
+              'Зміна ПРРО закрита. Відкрийте зміну вище, щоб створювати продажі або повертати фіскалізовані чеки на цій локації.',
+              'PRRO shift is closed. Open a shift above to create sales or refund fiscalized receipts at this location.'
+            )}
+          </span>
+        </div>
       )}
 
       {/* Summary Metric Cards */}
@@ -402,61 +513,107 @@ function SalesPage() {
       </div>
 
       {/* Filter and Search Controls */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-4 sm:space-y-0 sm:flex sm:items-center sm:justify-between gap-4">
-        {/* Status Filter Tabs */}
-        <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
-          <button
-            onClick={() => setStatusFilter('all')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-              statusFilter === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            {tr('Всі продажі', 'All Sales')}
-          </button>
-          <button
-            onClick={() => setStatusFilter('completed')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-              statusFilter === 'completed'
-                ? 'bg-white text-emerald-700 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            {tr('Завершені', 'Completed')}
-          </button>
-          <button
-            onClick={() => setStatusFilter('refunded')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-              statusFilter === 'refunded' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            {tr('Повернені', 'Refunded')}
-          </button>
+      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          {/* Status Filter Tabs */}
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl w-fit">
+            <button
+              onClick={() => setStatusFilter('all')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                statusFilter === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {tr('Всі продажі', 'All Sales')}
+            </button>
+            <button
+              onClick={() => setStatusFilter('completed')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                statusFilter === 'completed'
+                  ? 'bg-white text-emerald-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {tr('Завершені', 'Completed')}
+            </button>
+            <button
+              onClick={() => setStatusFilter('refunded')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                statusFilter === 'refunded' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {tr('Повернені', 'Refunded')}
+            </button>
+          </div>
+
+          {/* Location Dropdown & Search Input */}
+          <div className="flex flex-col sm:flex-row items-center gap-3">
+            <select
+              value={effectiveSelectedLocation}
+              onChange={(e) => setSelectedLocation(e.target.value)}
+              disabled={isCashier}
+              className="w-full sm:w-48 px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-hidden focus:ring-2 focus:ring-blue-500 cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed"
+            >
+              {!isCashier && <option value="">{tr('Всі локації', 'All Locations')}</option>}
+              {(isCashier ? locations.filter((loc) => loc.id === cashierLocationId) : locations).map((loc) => (
+                <option key={loc.id} value={loc.id}>
+                  {loc.name}
+                </option>
+              ))}
+            </select>
+
+            <div className="relative w-full sm:w-64">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                placeholder={tr('Пошук за ID, касиром, нотаткою, товаром...', 'Search by ID, user, note, product...')}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+          </div>
         </div>
 
-        {/* Location Dropdown & Search Input */}
-        <div className="flex flex-col sm:flex-row items-center gap-3">
-          <select
-            value={selectedLocation}
-            onChange={(e) => setSelectedLocation(e.target.value)}
-            className="w-full sm:w-48 px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-hidden focus:ring-2 focus:ring-blue-500 cursor-pointer"
-          >
-            <option value="">{tr('Всі локації', 'All Locations')}</option>
-            {locations.map((loc) => (
-              <option key={loc.id} value={loc.id}>
-                {loc.name}
-              </option>
-            ))}
-          </select>
-
-          <div className="relative w-full sm:w-64">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              placeholder={tr('Пошук за ID, касиром, нотаткою, товаром...', 'Search by ID, user, note, product...')}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-            />
+        {/* Date & Time Range Filter */}
+        <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-100">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+            <Clock className="w-3.5 h-3.5 text-slate-400" />
+            <span>{tr('Період:', 'Period:')}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5 text-xs text-slate-500">
+              <span>{tr('Від', 'From')}</span>
+              <input
+                type="datetime-local"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+              />
+            </label>
+            <label className="flex items-center gap-1.5 text-xs text-slate-500">
+              <span>{tr('До', 'To')}</span>
+              <input
+                type="datetime-local"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+              />
+            </label>
+            {(dateFrom || dateTo) && (
+              <button
+                type="button"
+                onClick={() => {
+                  navigate({
+                    search: (prev) => ({ ...prev, date_from: undefined, date_to: undefined }),
+                    replace: true,
+                  })
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                {tr('Скинути', 'Clear')}
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -611,8 +768,13 @@ function SalesPage() {
                         {sale.status === 'completed' && (
                           <button
                             onClick={() => setRefundConfirmSale(sale)}
-                            className="px-2.5 py-1 text-xs font-semibold text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                            title={tr('Повернути продаж та відновити залишки на складі', 'Refund sale and restore inventory stock')}
+                            disabled={isFiscalRefundBlocked(sale)}
+                            className="px-2.5 py-1 text-xs font-semibold text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            title={
+                              isFiscalRefundBlocked(sale)
+                                ? tr('Відкрийте зміну ПРРО для повернення фіскалізованого чеку', 'Open a PRRO shift to refund a fiscalized receipt')
+                                : tr('Повернути продаж та відновити залишки на складі', 'Refund sale and restore inventory stock')
+                            }
                           >
                             {tr('Повернення', 'Refund')}
                           </button>
@@ -648,6 +810,7 @@ function SalesPage() {
         <ReceiptModal
           sale={viewingSale}
           canRetryFiscal={canOperateShift}
+          refundBlocked={isFiscalRefundBlocked(viewingSale)}
           onRetryFiscalization={(type) => retryFiscalMutation.mutate({ saleId: viewingSale.id, type })}
           onClose={() => setViewingSale(null)}
           onRefundClick={() => {
@@ -725,8 +888,23 @@ function NewSaleModal({
   const cartStoreItems = useCartStore((s) => s.items)
   const clearCartStore = useCartStore((s) => s.clearCart)
 
-  const [locationId, setLocationId] = useState<string>(locations[0]?.id || '')
+  const isCashier = currentUser?.role === 'cashier'
+  const cashierLocationId = isCashier ? (currentUser?.location_id ?? null) : null
+  const cashierMissingLocation = isCashier && !cashierLocationId
+
+  const [locationId, setLocationId] = useState<string>(isCashier ? (cashierLocationId || '') : (locations[0]?.id || ''))
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'card'>('cash')
+
+  const modalLocation = useMemo(() => locations.find((l) => l.id === locationId) || null, [locations, locationId])
+  const { data: modalShiftData } = useQuery<{ shift: ShiftRecord | null; fiscal_configured: boolean; is_test: boolean }>({
+    queryKey: ['current_shift', locationId],
+    queryFn: async () => {
+      const res = await api.get(`/api/v1/shifts/current?location_id=${locationId}`)
+      return res.data
+    },
+    enabled: !!locationId && !!modalLocation?.fiscal_configured && !cashierMissingLocation,
+  })
+  const isModalShiftClosed = Boolean(modalLocation?.fiscal_configured && !modalShiftData?.shift)
   const [fiscalize, setFiscalize] = useState<boolean>(true)
   const [productSearch, setProductSearch] = useState('')
   const [cart, setCart] = useState<CartItem[]>(() => {
@@ -981,10 +1159,14 @@ function NewSaleModal({
               <select
                 value={locationId}
                 onChange={(e) => setLocationId(e.target.value)}
-                className="w-full px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                disabled={isCashier}
+                className="w-full px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-blue-500 cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed"
                 required
               >
-                {locations.map((loc) => (
+                {cashierMissingLocation && (
+                  <option value="">{tr('Локацію не призначено', 'No location assigned')}</option>
+                )}
+                {(isCashier ? locations.filter((loc) => loc.id === cashierLocationId) : locations).map((loc) => (
                   <option key={loc.id} value={loc.id}>
                     {loc.name}
                   </option>
@@ -1273,6 +1455,24 @@ function NewSaleModal({
             )}
           </div>
 
+          {/* Shift / Cashier Location Blocking Notice */}
+          {(cashierMissingLocation || isModalShiftClosed) && (
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                {cashierMissingLocation
+                  ? tr(
+                      'До вашого облікового запису не прив’язано локацію. Зверніться до адміністратора.',
+                      'No location is assigned to your account. Contact an administrator.'
+                    )
+                  : tr(
+                      'На обраній локації зміна ПРРО закрита. Відкрийте зміну перед оформленням продажу.',
+                      'The PRRO shift is closed at the selected location. Open a shift before creating a sale.'
+                    )}
+              </span>
+            </div>
+          )}
+
           {/* Grand Total Breakdown & Footer */}
           <div className="bg-slate-900 text-white p-5 rounded-2xl border border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div className="space-y-1">
@@ -1299,7 +1499,7 @@ function NewSaleModal({
               </button>
               <button
                 type="submit"
-                disabled={isSubmitting || cart.length === 0 || stockErrors.length > 0}
+                disabled={isSubmitting || cart.length === 0 || stockErrors.length > 0 || cashierMissingLocation || isModalShiftClosed}
                 className="px-6 py-2.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 rounded-xl shadow-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2"
               >
                 {isSubmitting ? tr('Обробка...', 'Processing...') : tr('Завершити продаж', 'Complete Sale')}
@@ -1329,12 +1529,14 @@ function NewSaleModal({
 function ReceiptModal({
   sale,
   canRetryFiscal,
+  refundBlocked = false,
   onRetryFiscalization,
   onClose,
   onRefundClick,
 }: {
   sale: SaleRecord
   canRetryFiscal: boolean
+  refundBlocked?: boolean
   onRetryFiscalization: (type: 'sell' | 'refund') => void
   onClose: () => void
   onRefundClick: () => void
@@ -1543,7 +1745,13 @@ function ReceiptModal({
                   <button
                     type="button"
                     onClick={onRefundClick}
-                    className="px-3.5 py-2 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-xl border border-red-200 transition-colors cursor-pointer flex items-center gap-1.5"
+                    disabled={refundBlocked}
+                    title={
+                      refundBlocked
+                        ? tr('Відкрийте зміну ПРРО для повернення фіскалізованого чеку', 'Open a PRRO shift to refund a fiscalized receipt')
+                        : undefined
+                    }
+                    className="px-3.5 py-2 text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 rounded-xl border border-red-200 transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     {tr('Повернути замовлення', 'Refund Order')}
